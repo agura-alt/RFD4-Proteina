@@ -307,7 +307,11 @@ CONFIG_OUT_DIR="$(sed -n 's/^out_dir:[[:space:]]*//p' "$CONFIG_FILE" | head -1 \
 #     the requested hotspots on these inputs.
 # This also reports whether the seeds are kept or replaced, which is the difference between
 # the add and swap arms and is otherwise invisible in the run's own output.
-if grep -q "sampling_transforms" "$CONFIG_FILE"; then
+#
+# Comments are stripped before the match: css_partial_seeds_generate.yaml documents at length
+# why a partial-diffusion arm carries no sampler, and that prose matched the raw grep, so the
+# hotspot preflight ran on a fixed arm and failed it for composing no sampler.
+if sed 's/#.*//' "$CONFIG_FILE" | grep -q "sampling_transforms"; then
     echo "############ sampling arm: hotspot preflight ############"
     python CSS/preflight_hotspot_patch.py 10 --config "$CONFIG_NAME"
     echo
