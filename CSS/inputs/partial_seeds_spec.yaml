@@ -60,3 +60,27 @@ seed_6hot_1p785:
 seed_voba_1p27:
   input: partial_seeds/seed_voba_1p27.cif
   input_as_annotated_cif: true
+
+# ---------------------------------------------------------------------------
+# Round 2, added 2026-11-29.
+#
+# groove_r2_1p24 -- css_partial_groove_1000, `seed_groove_1p46_48_job10`.
+#                   iPAE 1.240, hotspot_obedience 1.0, ppi + antibody + apo/holo all pass.
+#                   A CHILD of seed_groove_1p46 above, so this is partial diffusion on a
+#                   structure that was itself partially diffused; its conditioning is the
+#                   groove arm's, carried through two generations, and obedience is still a
+#                   fraction over FOUR hotspot atoms (1.0 = 4/4, the 0.75 mode = 3/4).
+#
+#                   Why this parent and not the run's two iPAE passers (1.160 and 1.190):
+#                   both of those reach the gate at obedience 0.75, i.e. by dropping a
+#                   hotspot. Across all 1000 children iPAE and obedience trade off against
+#                   each other, and the best iPAE at full obedience was this 1.240. Seeding
+#                   here asks the model to improve iPAE from a backbone that ALREADY
+#                   satisfies the hotspot constraint, rather than rediscovering the
+#                   constraint each time; seeding from a 1.160 would be optimizing the
+#                   metric we gate on while abandoning the one we condition on.
+#
+#                   Judge its children against 1.240 / 1.0, not against the 1.46 grandparent.
+seed_groove_r2_1p24:
+  input: partial_seeds/seed_groove_r2_1p24.cif
+  input_as_annotated_cif: true

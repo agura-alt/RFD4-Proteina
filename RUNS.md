@@ -282,6 +282,74 @@ A third seed is still to be chosen: the next clash-free cluster representative w
 ≥ 0.9, inspected before use. The two selected seeds carry two different parent frameworks
 (caplacizumab, h-NbBCII10) and two different hotspot sets, so they are independent bets.
 
+**Superseded 2026-11-24:** the collaborator reviewed the same 1.27 structure and judged its CDR
+contact sufficient, so it was reinstated as the third seed rather than replaced. All three ran;
+see Phase 4. The obedience of 0.5 is not disputed by either reading — judge its children against
+that parent, not against the two obedience-1.0 seeds.
+
+## Phase 4 — Partial diffusion
+
+### Round 1: three seeds, 300 children (`css_partial_seeds`)
+
+100 children per seed at `partial_trajectory_fraction_steps=0.4166666666666667` (the repo's
+antibody tutorial value; schedule coordinate ~0.7, since the schedules are nonlinear).
+
+Blowout rate -- the fraction of children with iPAE > 10, i.e. the corruption destroyed the
+interface rather than perturbing it -- separates the seeds completely:
+
+| Seed | median iPAE | min | blowout (>10) |
+|---|---|---|---|
+| `seed_groove_1p46` | 1.542 | 1.235 | 0.04 |
+| `seed_voba_1p27` | 1.740 | 1.200 | 0.28 |
+| `seed_6hot_1p785` | 17.377 | 1.610 | 0.79 |
+
+That spread is the argument for keeping 0.4167 rather than lowering it: at this corruption
+level the groove parent is barely perturbed while the 6hot parent is destroyed, so the
+fraction is not too aggressive in general -- it is too aggressive *for that parent*. Groove
+was scaled up; the other two were not.
+
+### Round 2: groove at depth, 1000 children (`css_partial_groove_1000`)
+
+`subset_to_examples=seed_groove_1p46`, same fraction, 20 array tasks.
+
+| | |
+|---|---|
+| iPAE | min 1.160, q25 1.47, median 1.555, q75 1.68 |
+| `min_ipae <= 1.2` | **2 / 1000 (0.2%)** |
+| `<= 1.5` (repo `ppi`) | 351 / 1000 |
+| `<= 2.0` (repo `antibody`) | 932 / 1000 |
+| blowout (>10) | 36 / 1000, matching round 1's 0.04 |
+| `apo_holo_consistency` | **932 / 1000 (93.2%)**; median apo RMSD 0.497 A, CDR 0.780 A |
+
+**The apo/holo question is answered.** It was the criterion that disqualified Anvil's design
+471 (8.09 / 12.63 A, apo pLDDT 55) and the one partial diffusion visibly fixed in the smoke
+(groove 3/3). At n=1000 the groove parent transmits its fold to 93% of its children. This is
+no longer a limiting criterion and does not need re-checking on groove descendants.
+
+**Two findings that do limit the campaign:**
+
+1. *iPAE and hotspot obedience trade off.* The run's two iPAE passers (1.160, 1.190) both
+   reach the gate at obedience 0.75 -- by dropping a hotspot. The best iPAE at full obedience
+   is 1.240. **Zero designs pass `min_ipae` + `hotspot_adherence` + `apo_holo_consistency`
+   together**, even though each criterion in isolation looks healthy (2, ~500 and 932
+   respectively). Reading the three pass columns separately hides this; intersect them.
+2. *Depth is close to exhausted.* Round 1 gave groove 100 children with a minimum of 1.235;
+   10x the sampling moved it to 1.160. A further 10x plausibly reaches ~1.09, at ten times
+   the cost, and says nothing about whether those children keep their hotspots. The left tail
+   is thin because it is thin.
+
+So the next move is not more sampling at this seed. It is a new seed: `seed_groove_r2_1p24`
+(`seed_groove_1p46_48_job10`), the best full-obedience child, added to
+`CSS/inputs/partial_seeds_spec.yaml`. Improving iPAE from a backbone that already satisfies
+the hotspot constraint is a different search from improving it in general, which is what the
+anticorrelation above says this run was actually doing.
+
+Caveat carried forward from item 3 of the through-line: `min_ipae <= 1.2` still has no
+justification as a *pass* threshold, and it is 0.3 below the repo's own `ppi` standard. The
+0.2% rate is partly a statement about the gate, not only about the designs.
+
+---
+
 ### Not run
 
 | Config | Status |
