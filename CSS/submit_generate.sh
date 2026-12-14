@@ -31,6 +31,12 @@
 #   sbatch CSS/submit_generate.sh num_replicates=1 out_dir=$PWD/runs/submit_test
 #   sbatch --time=12:00:00 CSS/submit_generate.sh        # override a directive
 #
+# Every task also writes its wall clock to slurm_run_outputs/timings/<config>_<jobid>.json
+# (one JSON object per array task, written even when the task fails). To total an arm:
+#   cat slurm_run_outputs/timings/<config>_*.json > timings.jsonl
+# Slurm's own view of the same thing, which this does not replace:
+#   sacct -j <jobid> -X --format=JobID,State,Submit,Start,End,Elapsed,ElapsedRaw
+#
 # Which arm: CONFIG_NAME picks the config in CSS/configs. sbatch exports the submitting
 # environment by default (--export=ALL), so prefixing the variable is enough. The arms write
 # to different out_dirs already, so they do not collide; give each its own job name and log
@@ -94,14 +100,164 @@
 
 set -euo pipefail
 
+# Wall-clock timing. Captured here, before any setup work, so the recorded elapsed covers the
+# whole task -- venv activation, preflight, generation, the smoke gate -- and not just the
+# model call. The matching report is written by timing_report() below, from an EXIT trap, so a
+# task that fails or is killed still records what it spent. CLUSTER_LABEL only names the
+# cluster in that report; it is deliberately NOT called CLUSTER, which generate.py's
+# load_dotenv() reads to pick .env.<name> and which this script unsets further down.
+TIMING_T0="$(date +%s)"
+TIMING_START_ISO="$(date -Is)"
+CLUSTER_LABEL="${CLUSTER_LABEL:-delta}"
+
 REPO="${REPO:-/u/agurajapu/RFD4-Proteina}"
 CONFIG_NAME="${CONFIG_NAME:-css_cdr123_L204CD2_L206CD2_Y246CE1_high_generate}"
 NJOBS="${NJOBS:-1}"   # must equal the --array size when fanning out
+
+# >>> guards -- extracted and unit-tested by CSS/test_submit_smoke_args.sh
+# job_id and gen_njobs are how a run shards itself: task i generates the i-th of NJOBS
+# slices. If that pair disagrees with the actual --array size, nothing errors -- the run
+# exits 0 having quietly generated the wrong set of designs, which is the hardest kind of
+# failure to notice because the output tree looks ordinary. Both directions are wrong:
+#   * fewer array tasks than NJOBS  -> the missing shards are never generated;
+#   * more array tasks than NJOBS   -> tasks collide on the same shard and redo each other's
+#     work (with skip_existing on, the surplus tasks mostly idle through a GPU reservation);
+#   * NJOBS > 1 with no --array at all -> only shard 0 runs, so (NJOBS-1)/NJOBS of the
+#     designs are silently dropped. This is the one that bites, because the submission
+#     looks complete and the job exits 0.
+# Returns 1 and explains rather than calling exit, so the test can drive it directly.
+check_array_njobs() {
+    local n="${NJOBS:-1}"
+    if [ -n "${SLURM_ARRAY_TASK_COUNT:-}" ] && [ "$SLURM_ARRAY_TASK_COUNT" != "$n" ]; then
+        echo "FAIL: --array has $SLURM_ARRAY_TASK_COUNT task(s) but NJOBS=$n." >&2
+        echo "      They must match: use --array=0-$((n - 1)), or set NJOBS=$SLURM_ARRAY_TASK_COUNT." >&2
+        return 1
+    fi
+    if [ -z "${SLURM_ARRAY_TASK_ID:-}" ] && [ "$n" -gt 1 ]; then
+        echo "FAIL: NJOBS=$n but this is not an array job, so only shard 0 would run and" >&2
+        echo "      $((n - 1))/$n of the designs would never be generated -- with exit 0." >&2
+        echo "      Submit with --array=0-$((n - 1)), or set NJOBS=1." >&2
+        return 1
+    fi
+    return 0
+}
+
+# This script's own settings are ENVIRONMENT variables, read before sbatch ever runs the
+# script. Everything after the script name is a Hydra override forwarded verbatim to
+# rfd4-generate. Writing a setting in the second position looks identical to writing it in
+# the first and is not:
+#
+#   CONFIG_NAME=x sbatch CSS/submit_generate.sh          # selects the arm
+#   sbatch CSS/submit_generate.sh CONFIG_NAME=x          # Hydra: Could not override 'CONFIG_NAME'
+#
+# That is how the 10,000-design probe died (2026-11-19): the default arm was loaded, Hydra
+# was handed a key no config defines, and the job failed after the environment was up. Hydra
+# then suggests `+CONFIG_NAME=...`, which would APPEND the key and run the wrong arm quietly
+# -- the worst available outcome, so this names the real fix instead.
+check_env_in_args() {
+    local arg key rc=0
+    for arg in "$@"; do
+        key="${arg%%=*}"
+        case "$key" in
+            CONFIG_NAME | NJOBS | SMOKE | REPO)
+                echo "FAIL: '$arg' sets this script, not the model, so it must come BEFORE sbatch:" >&2
+                echo "          $key=${arg#*=} sbatch [sbatch options] $0 [hydra overrides]" >&2
+                echo "      Passed after the script name it reaches Hydra as a config key, which" >&2
+                echo "      no config defines. Do NOT take Hydra's '+$key=...' suggestion: that" >&2
+                echo "      appends the key and runs the DEFAULT arm without saying so." >&2
+                rc=1
+                ;;
+        esac
+    done
+    return $rc
+}
+# <<< guards
+check_array_njobs || exit 1
+check_env_in_args "$@" || exit 1
 
 cd "$REPO"
 mkdir -p slurm_run_outputs
 source .venv/bin/activate
 export PROJECT_ROOT="$PWD"
+
+# >>> timing report
+# One record per array task, written on exit however the task ends. Two reasons it exists at
+# all: Slurm's accounting database is the only other place this is kept, it is per-cluster, and
+# `sacct -S` has to be aimed at the right window to see anything -- and the campaign's runs are
+# split across Delta and Anvil, so there is no single query that answers "what did this arm
+# cost". The record lands next to the job's .out file, which is already synced with the run.
+#
+# One file per task rather than appends to a shared CSV: ten to two hundred tasks appending
+# concurrently on a parallel filesystem is exactly where interleaved short writes corrupt
+# lines, and a lost timing line is worse than a directory with many small files in it.
+#
+# JSON Lines, so pooling is a cat and reading is one pandas call:
+#   cat slurm_run_outputs/timings/*.json > timings.jsonl
+#   python -c "import pandas;print(pandas.read_json('timings.jsonl',lines=True))"
+TIMING_DIR="$PWD/slurm_run_outputs/timings"
+mkdir -p "$TIMING_DIR"
+
+# Bash substitution rather than a sed pipeline: the escaping needed to make sed escape
+# backslashes is itself the kind of thing that survives review and then quietly emits nothing.
+# $bs is one backslash, built with printf so this file carries no doubled escape of its own.
+json_escape() {
+    local s="${1:-}" bs
+    bs="$(printf '%b' '\0134')"
+    s="${s//$bs/$bs$bs}"
+    s="${s//\"/$bs\"}"
+    printf '%s' "$s"
+}
+
+timing_report() {
+    local status="${1:-0}" t1 elapsed h m s hms file
+    t1="$(date +%s)"
+    elapsed=$((t1 - TIMING_T0))
+    h=$((elapsed / 3600)); m=$(((elapsed % 3600) / 60)); s=$((elapsed % 60))
+    hms="$(printf '%02d:%02d:%02d' "$h" "$m" "$s")"
+
+    # %A_%a when this is an array task, the plain job id otherwise -- the same identity sacct
+    # prints, so the two can be joined on it.
+    local jobid="${SLURM_ARRAY_JOB_ID:-${SLURM_JOB_ID:-local}}"
+    [ -n "${SLURM_ARRAY_TASK_ID:-}" ] && jobid="${jobid}_${SLURM_ARRAY_TASK_ID}"
+
+    echo
+    echo "############ Wall clock ############"
+    echo "elapsed     : $hms (${elapsed}s), exit status $status"
+    echo "job         : $jobid on ${CLUSTER_LABEL} (${SLURM_JOB_PARTITION:-?})"
+
+    file="$TIMING_DIR/${CONFIG_NAME}_${jobid}.json"
+    {
+        printf '{'
+        printf '"cluster":"%s",'        "$(json_escape "$CLUSTER_LABEL")"
+        printf '"config":"%s",'         "$(json_escape "$CONFIG_NAME")"
+        printf '"job":"%s",'            "$(json_escape "$jobid")"
+        printf '"array_task_id":"%s",'  "$(json_escape "${SLURM_ARRAY_TASK_ID:-}")"
+        printf '"njobs":%s,'            "${NJOBS:-1}"
+        printf '"partition":"%s",'      "$(json_escape "${SLURM_JOB_PARTITION:-}")"
+        printf '"account":"%s",'        "$(json_escape "${SLURM_JOB_ACCOUNT:-}")"
+        printf '"node":"%s",'           "$(json_escape "${SLURM_JOB_NODELIST:-}")"
+        printf '"gpus":"%s",'           "$(json_escape "${SLURM_GPUS_ON_NODE:-${SLURM_JOB_GPUS:-}}")"
+        printf '"smoke":%s,'            "$(case "${SMOKE:-0}" in 1 | true | TRUE | yes | YES) echo true ;; *) echo false ;; esac)"
+        printf '"out_dir":"%s",'        "$(json_escape "${SMOKE_OUT_DIR:-${CONFIG_OUT_DIR:-}}")"
+        printf '"overrides":"%s",'      "$(json_escape "$TIMING_ARGS")"
+        printf '"start":"%s",'          "$(json_escape "$TIMING_START_ISO")"
+        printf '"end":"%s",'            "$(json_escape "$(date -Is)")"
+        printf '"elapsed_s":%s,'        "$elapsed"
+        printf '"elapsed":"%s",'        "$hms"
+        printf '"gpu_hours":%s.%03d,'   "$((elapsed / 3600))" "$(((elapsed % 3600) * 1000 / 3600))"
+        printf '"exit_status":%s'       "$status"
+        printf '}\n'
+    } > "$file"
+    echo "recorded    : $file"
+    :
+}
+
+# `$?` is expanded when the trap fires, not now, so the record carries the real exit status --
+# including the guard failures and the smoke gate's exit 1, which are the runs whose cost is
+# easiest to lose track of.
+TIMING_ARGS="$*"
+trap 'timing_report $?' EXIT
+# <<< timing report
 
 # generate.py calls load_dotenv(), which reads .env.<CLUSTER> and falls back to .env.local.
 # Leaving CLUSTER unset selects .env.local -- the same profile interactive runs use. Setting
@@ -137,6 +293,11 @@ if [ ! -f "$CONFIG_FILE" ]; then
     exit 1
 fi
 
+# Best effort, for the timing record only: the arm's own out_dir, so a recorded run can be
+# matched to the tree it wrote. Empty when the key comes from a composed default rather than
+# this file, and a SMOKE run's fresh directory wins over it.
+CONFIG_OUT_DIR="$(sed -n 's/^out_dir:[[:space:]]*//p' "$CONFIG_FILE" | head -1 \
+    | sed "s|\${oc.env:PROJECT_ROOT}|$PROJECT_ROOT|g; s/^\"//; s/\"$//; s/^'//; s/'$//")"
 # The hotspot-sampling arms instantiate a transform per replicate. Two ways that costs a
 # whole allocation if it is wrong, both caught in seconds here:
 #   * KeepSeedHotspots lives under src/rfproteina/transforms/sampling/, which .gitignore:9
@@ -146,7 +307,11 @@ fi
 #     the requested hotspots on these inputs.
 # This also reports whether the seeds are kept or replaced, which is the difference between
 # the add and swap arms and is otherwise invisible in the run's own output.
-if grep -q "sampling_transforms" "$CONFIG_FILE"; then
+#
+# Comments are stripped before the match: css_partial_seeds_generate.yaml documents at length
+# why a partial-diffusion arm carries no sampler, and that prose matched the raw grep, so the
+# hotspot preflight ran on a fixed arm and failed it for composing no sampler.
+if sed 's/#.*//' "$CONFIG_FILE" | grep -q "sampling_transforms"; then
     echo "############ sampling arm: hotspot preflight ############"
     python CSS/preflight_hotspot_patch.py 10 --config "$CONFIG_NAME"
     echo
