@@ -70,9 +70,12 @@ single sequence**, with **no templates**. A design's Mol-1 ipTM and ipSAE are
 the **mean over its five samples**; they call a design high-ipTM at >= 0.7.
 
 `--binder-single-sequence` reproduces the MSA half of that. `collect` averages
-over samples rather than taking the first or the best. The sample and recycle
-counts go through `--pred-extra`, whose flag names should be read off
-`mol pred --help` rather than guessed.
+over samples rather than taking the first or the best.
+
+The run settings need nothing: `mol pred` already defaults to `--seeds 101`,
+`--cycle 20`, `--step 200` and `--sample 5` (confirmed from its help on
+2026-12-15), which is exactly that protocol. `--pred-extra` exists only for
+departing from it.
 
 In their hands Mol-1 ipTM was the best single ranker of binders within a
 target, at median average precision 0.26 (IQR 0.14-0.39); Mol-1 ipSAE reached
@@ -541,8 +544,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         print(
             "\n  Divergence ran one seed, five diffusion samples, 20 recycles and\n"
             "  200 diffusion steps per design, scoring each design as the MEAN over\n"
-            "  its five samples. Pass those settings via --pred-extra; read their\n"
-            "  flag names off `mol pred --help` rather than guessing them."
+            "  its five samples. `mol pred` already defaults to --seeds 101,\n"
+            "  --sample 5, --cycle 20 and --step 200, so that protocol needs no\n"
+            "  flags; --pred-extra is only for departing from it."
         )
     if shard_paths:
         last = len(shard_paths) - 1
