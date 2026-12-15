@@ -254,7 +254,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     index_rows: list[dict] = []
     failures: list[tuple[str, str]] = []
 
-    for _, row in manifest.iterrows():
+    total = len(manifest)
+    reused = 0
+    for position, (_, row) in enumerate(manifest.iterrows(), start=1):
         name = job_name(row["run"], row["example_id"])
         rel = str(row[STRUCTURE_COLUMN])
         if not rel:
@@ -266,11 +268,23 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             continue
 
         plain = struct_dir / f"{name}.cif"
+        cached = sorted((json_dir / name).glob("*.json")) if args.resume else []
         try:
-            decompress(src, plain)
-            converted = run_mol_json(plain, json_dir / name)
+            if cached:
+                # A conversion from an earlier run. `mol json` is deterministic
+                # for a given structure, so reusing it is equivalent to redoing
+                # it -- and at ~11 s per design, redoing 161 of them is not.
+                loaded = json.loads(cached[0].read_text())
+                converted = loaded if isinstance(loaded, list) else [loaded]
+                reused += 1
+                print(f"[{position}/{total}] {name} (cached)", flush=True)
+            else:
+                decompress(src, plain)
+                converted = run_mol_json(plain, json_dir / name)
+                print(f"[{position}/{total}] {name}", flush=True)
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
             failures.append((name, str(exc)))
+            print(f"[{position}/{total}] {name} FAILED", flush=True)
             continue
 
         if len(converted) != 1:
@@ -290,6 +304,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
                 "n_protein_chains": len(chain_sequences(job)),
             }
         )
+
+    if reused:
+        print(f"\nreused {reused} conversion(s) already under {json_dir}")
 
     if failures:
         print(f"\n{len(failures)} design(s) could not be prepared:")
@@ -582,6 +599,11 @@ def main() -> int:
         help="single precomputed target MSA; binder chains are left unsearched",
     )
     p.add_argument("--mol-root", help="value to print in the MOL_ROOT_DIR export")
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="reuse conversions already under <work-dir>/mol_json instead of redoing them",
+    )
     p.add_argument(
         "--need-atom-confidence",
         action="store_true",
