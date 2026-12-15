@@ -60,6 +60,26 @@ PAE matrix, which Mol-1 writes to a separate `full_data` JSON only with
 `--need_atom_confidence true`. `collect` computes it when that file is present
 and says so when it is not.
 
+### Matching Divergence Labs' protocol
+
+Their VHH benchmark (Sledzieski et al., *A Large-Scale Experimental Benchmark
+of Open-Source Generative Antibody Design Methods*) scored designs with Mol-1
+using **one seed, five diffusion samples, 20 recycles and 200 diffusion steps**,
+giving Mol-1 **the target sequence with its ColabFold MSA and the binder as a
+single sequence**, with **no templates**. A design's Mol-1 ipTM and ipSAE are
+the **mean over its five samples**; they call a design high-ipTM at >= 0.7.
+
+`--binder-single-sequence` reproduces the MSA half of that. `collect` averages
+over samples rather than taking the first or the best. The sample and recycle
+counts go through `--pred-extra`, whose flag names should be read off
+`mol pred --help` rather than guessed.
+
+In their hands Mol-1 ipTM was the best single ranker of binders within a
+target, at median average precision 0.26 (IQR 0.14-0.39); Mol-1 ipSAE reached
+0.22. Note their RFD4-Proteina arm gated on **OpenFold3** interface PAE, not
+AF3's, so "interface PAE" there is not the same number as the
+`oracle_ppi.min_ipae_coi` this script joins against.
+
 **Unverified against a real Mol-1 output:** the confidence JSON's field names
 and the `full_data` PAE layout are read defensively here but have not been
 checked against an actual prediction. Run `collect` on a single job first and
@@ -259,6 +279,23 @@ def load_msa_index(msa_dir: Path) -> dict[str, dict[str, str]] | None:
     return out or None
 
 
+def write_single_sequence_msa(directory: Path, seq: str, target_seq: str) -> dict[str, str]:
+    """Write an a3m holding only the query, and return its path for the job JSON.
+
+    An a3m whose only record is the sequence itself gives the model no
+    evolutionary signal for that chain -- Divergence's "the binder as a single
+    sequence". Written as a file rather than left absent so `mol pred` treats
+    the chain's MSA as supplied and does not search for it, which on a compute
+    node would fail for want of network.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    name = sequence_id(seq, target_seq)
+    path = directory / f"{name}.a3m"
+    if not path.exists():
+        path.write_text(f">{name}\n{seq}\n")
+    return {"unpairedMsaPath": str(path)}
+
+
 def chain_sequences(job: dict) -> list[str]:
     seqs = []
     for entry in job.get("sequences", []):
@@ -394,24 +431,46 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     print("  The binders are VHH frameworks with designed CDRs, not de novo")
     print("  sequences, so each has a real MSA and the frameworks differ in depth.")
 
-    attached = 0
+    index = None
     if args.msa_dir is not None:
         index = load_msa_index(args.msa_dir)
         if index is None:
             print(f"\nFAIL: no readable msa_index.json under {args.msa_dir}")
             print("      Run `mol msa` on sequences.fasta first; see the command below.")
             return 1
-        unresolved = set()
-        paired_count = 0
+
+    attached = 0
+    paired_count = 0
+    single_seq = 0
+    unresolved: set[str] = set()
+    if index is not None or args.msa_path is not None:
+        single_dir = work / "single_sequence_msa"
         for job in jobs:
             for entry in job.get("sequences", []):
                 body = entry.get("proteinChain")
                 if body is None:
                     continue
                 seq = body.get("sequence", "")
-                # Sequence first: it is carried in the index, so this does not
-                # depend on this script's naming matching what was searched.
-                msa = index.get(seq) or index.get(sequence_id(seq, target_seq))
+                is_target = seq == target_seq
+
+                if not is_target and args.binder_single_sequence:
+                    # "the binder as a single sequence" -- an a3m holding only
+                    # the query. Written rather than left absent so `mol pred`
+                    # skips the search instead of reaching for the network,
+                    # which a compute node cannot do.
+                    body.update(write_single_sequence_msa(single_dir, seq, target_seq))
+                    single_seq += 1
+                    attached += 1
+                    continue
+
+                msa: dict[str, str] | None = None
+                if is_target and args.msa_path is not None:
+                    msa = {"unpairedMsaPath": str(args.msa_path)}
+                elif index is not None:
+                    # Sequence first: it is carried in the index, so this does
+                    # not depend on this script's naming matching what was
+                    # searched.
+                    msa = index.get(seq) or index.get(sequence_id(seq, target_seq))
                 if msa is None:
                     unresolved.add(sequence_id(seq, target_seq))
                     continue
@@ -419,23 +478,16 @@ def cmd_prepare(args: argparse.Namespace) -> int:
                 attached += 1
                 if "pairedMsaPath" in msa:
                     paired_count += 1
-        print(f"\nattached MSAs to {attached} chain(s) from {args.msa_dir}")
-        print(f"  {paired_count} of them also got a taxonomy-paired alignment")
+
+        print(f"\nattached MSAs to {attached} chain(s)")
+        if single_seq:
+            print(f"  {single_seq} binder chain(s) as a single sequence, under {single_dir}")
+        print(f"  {paired_count} chain(s) also got a taxonomy-paired alignment")
         if unresolved:
-            print(f"  {len(unresolved)} sequence(s) had no MSA in the index:")
+            print(f"  {len(unresolved)} sequence(s) had no MSA:")
             for key in sorted(unresolved)[:5]:
                 print(f"    {key}")
             print("  Those chains will be searched at predict time, which needs network.")
-    elif args.msa_path is not None:
-        for job in jobs:
-            for entry in job.get("sequences", []):
-                body = entry.get("proteinChain")
-                if body is not None and body.get("sequence") == target_seq:
-                    body["unpairedMsaPath"] = str(args.msa_path)
-                    attached += 1
-        print(f"\nattached the target MSA to {attached} chain(s): {args.msa_path}")
-        print("  Binder chains have no MSA and WILL be searched at predict time,")
-        print("  which compute nodes cannot do. Use --msa-dir for all chains.")
 
     jobs_path = work / "mol1_jobs.json"
     jobs_path.write_text(json.dumps(jobs, indent=2))
@@ -461,7 +513,15 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     print("  export LAYERNORM_TYPE=torch")
     extra = " --need_atom_confidence true" if args.need_atom_confidence else ""
     msa = "" if attached else " --use_msa false"
-    print(f"  mol pred -i {jobs_path} -o {work / 'output'}{msa}{extra}")
+    tail = f" {args.pred_extra}" if args.pred_extra else ""
+    print(f"  mol pred -i {jobs_path} -o {work / 'output'}{msa}{extra}{tail}")
+    if not args.pred_extra:
+        print(
+            "\n  Divergence ran one seed, five diffusion samples, 20 recycles and\n"
+            "  200 diffusion steps per design, scoring each design as the MEAN over\n"
+            "  its five samples. Pass those settings via --pred-extra; read their\n"
+            "  flag names off `mol pred --help` rather than guessing them."
+        )
     print("\nRun ONE job first and `collect` it before the full sweep: the")
     print("confidence-JSON field names and full_data PAE layout are unverified.")
     return 0
@@ -590,11 +650,33 @@ def cmd_collect(args: argparse.Namespace) -> int:
     ]
     print(f"\nnumeric Mol-1 columns available: {', '.join(numeric) if numeric else '(none)'}")
 
+    # One row per design, each metric averaged over that design's samples.
+    # Divergence defines a design's Mol-1 ipTM and ipSAE as the mean over its
+    # five samples; taking the first or the best would not be the same number.
+    keep = ["run", "example_id", "job_name", "framework", IPAE_COLUMN]
+    per_job = (
+        scores.groupby("job_name", as_index=False)
+        .agg(
+            {
+                **{c: "first" for c in keep if c in scores.columns and c != "job_name"},
+                **{c: "mean" for c in numeric},
+                "sample": "count",
+            }
+        )
+        .rename(columns={"sample": "n_samples"})
+    )
+    per_job_csv = work / "mol1_scores_per_design.csv"
+    per_job.to_csv(per_job_csv, index=False)
+    print(f"wrote {per_job_csv}  ({len(per_job)} design(s), metrics averaged over samples)")
+    counts = per_job["n_samples"].value_counts().sort_index()
+    summary = ", ".join(f"{int(n)} sample(s): {int(k)} design(s)" for n, k in counts.items())
+    print(f"  {summary}")
+    if len(counts) > 1:
+        print("  NOT every design has the same sample count; means are over unequal n.")
+
     ipae = pd.to_numeric(scores[IPAE_COLUMN], errors="coerce")
     if ipae.notna().any() and numeric:
-        # Best sample per job, so each design contributes once.
         print(f"\nSpearman against {IPAE_COLUMN} (lower iPAE = better design):")
-        per_job = scores.groupby("job_name", as_index=False).first()
         ip = pd.to_numeric(per_job[IPAE_COLUMN], errors="coerce")
         for col in numeric:
             vals = pd.to_numeric(per_job[col], errors="coerce")
@@ -632,7 +714,21 @@ def main() -> int:
     p.add_argument(
         "--msa-path",
         type=Path,
-        help="single precomputed target MSA; binder chains are left unsearched",
+        help="single precomputed target MSA; use with --binder-single-sequence",
+    )
+    p.add_argument(
+        "--binder-single-sequence",
+        action="store_true",
+        help=(
+            "give each binder an a3m holding only its own sequence, so it gets no "
+            "evolutionary signal. Matches Divergence's protocol (target with its "
+            "ColabFold MSA, binder as a single sequence, no templates)."
+        ),
+    )
+    p.add_argument(
+        "--pred-extra",
+        default="",
+        help="extra flags to print in the mol pred command, e.g. sample/recycle settings",
     )
     p.add_argument("--mol-root", help="value to print in the MOL_ROOT_DIR export")
     p.add_argument(
