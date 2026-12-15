@@ -11,6 +11,77 @@ the output trees on Delta. Sync the CSVs before relying on anything beyond what 
 
 ---
 
+## Run trees and their configs
+
+Delta inventory taken **2026-12-10** at `/u/agurajapu/RFD4-Proteina` with
+
+```bash
+for d in runs/*/inference_samples; do printf '%6d  %s\n' "$(find "$d" -name '*_generated.cif*' | wc -l)" "${d%/inference_samples}"; done
+```
+
+**5,471 designs in 17 trees on Delta.** Design counts are from that command and are the
+authoritative record of what ran — `slurm_run_outputs/timings/` is not, because the timing
+trap (`536df6d`) landed 2026-11-24, after most of Phase 3, and holds only
+`css_partial_seeds_generate_24776466.json`.
+
+A run directory is not named after its config. `out_dir` is frequently overridden at submit
+time, so the mapping below is the only reliable route from a tree back to the settings that
+produced it. Where a row says *inferred*, read the resolved config in the output tree before
+citing that run.
+
+| Run tree (Delta) | n | Config in `CSS/configs/` | Mapping |
+|---|---|---|---|
+| `css_6hot_E165OE2_D166OD2_L204CD2_L206CD2_Q241NE2_Y246CE1` | 1000 | `css_6hot_E165OE2_D166OD2_L204CD2_L206CD2_Q241NE2_Y246CE1_generate.yaml` | `out_dir` matches |
+| `css_wallphilic_E165OE2_D166OD2_H239CE1_Q241NE2` | 1000 | `css_wallphilic_E165OE2_D166OD2_H239CE1_Q241NE2_generate.yaml` | `out_dir` matches; complete, see Phase 3 footnote ¹ |
+| `css_groove_E165OE2_L204CD2_L206CD2_Q241NE2` | **0** | `css_groove_E165OE2_L204CD2_L206CD2_Q241NE2_generate.yaml` | Ran on **Anvil** via `CSS/submit_generate_anvil.sh`. The Delta tree holds only chain CIFs carried over for clustering; the 1000 designs and their refolds are on Anvil |
+| `css_vobarilizumab_1000_hotspotadd` | 1000 | `css_vobarilizumab_1000_hotspotadd_generate.yaml` | `out_dir` matches |
+| `css_high` | 100 | `css_cdr123_L204CD2_L206CD2_Y246CE1_high_generate.yaml` | **`out_dir` overridden.** The config writes `runs/css_cdr123_L204CD2_L206CD2_Y246CE1_high`; the tree is `runs/css_high` |
+| `css_partial_seeds` | 300 | `css_partial_seeds_generate.yaml` | `out_dir` matches. Round 1, all three seeds |
+| `css_partial_groove_1000` | 1000 | `css_partial_seeds_generate.yaml` | **Same config**, `subset_to_examples=seed_groove_1p46` + `out_dir` override. Round 2 |
+| `css_partial_groove_r2_1000` | 1000 | `css_partial_seeds_generate.yaml` | **Same config**, `subset_to_examples=seed_groove_r2_1p24` + `out_dir` override — *inferred from the directory name and the seed spec*. Round 3 |
+| `smoke_batch_css_cdr123_L204CD2_L206CD2_Y246CE1_generate_24215451_0` | 12 | `css_cdr123_L204CD2_L206CD2_Y246CE1_generate.yaml` | `SMOKE=1`; dir name embeds `%A_%a` |
+| `smoke_batch_css_cdr123_L204CD2_L206CD2_Y246CE1_hotspotadd_generate_24215453_0` | 12 | `css_cdr123_L204CD2_L206CD2_Y246CE1_hotspotadd_generate.yaml` | `SMOKE=1` |
+| `smoke_batch_css_cdr123_L204CD2_L206CD2_Y246CE1_hotspotswap_generate_24215466_0` | 12 | `css_cdr123_L204CD2_L206CD2_Y246CE1_hotspotswap_generate.yaml` | `SMOKE=1` |
+| `smoke_batch_css_partial_seeds_generate_24776466_0` | 9 | `css_partial_seeds_generate.yaml` | `SMOKE=1`; 3 replicates × 3 seeds |
+| `submit_test` | 4 | `css_cdr123_L204CD2_L206CD2_Y246CE1_generate.yaml` | The launcher self-test from `CSS/submit_generate.sh`: `num_replicates=1 out_dir=$PWD/runs/submit_test` |
+| `vhh_pilot`, `vhh_pilot2` | 8, 8 | — | Phase 1, repo example antigens (7AAH, 3CH4). No CSS config |
+| `first` | 2 | — | Phase 1 smoke |
+| `inference` | 4 | — | **Unidentified.** Default `out_dir`; provenance unknown |
+
+Configs with **no** run tree on Delta:
+
+| Config | Status |
+|---|---|
+| `css_cdr123_L204CD2_L206CD2_Y246CE1_generate.yaml` | Production arm never run — only the 12-design smoke and the 4-design `submit_test` above |
+| `css_vobarilizumab_1000_generate.yaml` | Never run anywhere confirmed |
+| `css_vobarilizumab_1000_hotspotswap_generate.yaml` | Not on Delta; unconfirmed on Anvil |
+| `css_vobarilizumab_10000_generate.yaml` | Ran on **Anvil**, complete at 9,800 designs; see Phase 3 |
+| `css_native_control_evaluate.yaml` | An **evaluate**, not a generate. Its trees (`runs/native_control{,_2,_3,_annotated}`) are not on Delta. **Resolved 2026-12-14: all four are on Anvil** — the "run elsewhere" was Anvil |
+| `css_1g8pin_1G8_cdr123_L13-10-14_D166OD2_Q241NE2_Y246OH_generate.yaml` | Absolute `/net/scratch/dlsee/...` paths, not `${oc.env:PROJECT_ROOT}` — authored for a different environment and will not compose here as written |
+
+### Anvil inventory
+
+Taken **2026-12-14** from `ls -d runs/*/`. Sixteen entries, of which two are production arms.
+
+| Run tree (Anvil) | What it is |
+|---|---|
+| `css_groove_E165OE2_L204CD2_L206CD2_Q241NE2` | **Production.** The groove arm, 1000 designs. Metrics *and* structures are here; Delta holds only the chain CIFs carried over for clustering |
+| `css_vobarilizumab_10000` | **Production.** 9,800 designs — see Phase 3 |
+| `css_high` | Duplicate of the Delta tree of the same name |
+| `native_control{,_2,_3,_annotated}` | The four native-control evaluates. This is the "elsewhere" above |
+| `smoke_20261118_{145742,160816,161549}` | Phase 2 CSS smokes, 12 designs each |
+| `smoke_anvil_groove` | Unidentified. By name an Anvil throughput test of the groove config; not confirmed from its config |
+| `vhh_pilot`, `vhh_pilot2`, `first` | Phase 1, repo example antigens — **not CSS**, so not comparable on `min_ipae_coi` |
+| `submit_test` | Launcher self-test, 4 designs, `css_cdr123_L204CD2_L206CD2_Y246CE1_generate.yaml` |
+| `pretrained` | **Not a run.** Holds `autoencoder/` only — the AE checkpoint cache, downloaded into `runs/` instead of `DATA_PATH` on 2026-11-21 |
+
+A tree's name is not stable across clusters: the groove arm is `css_groove` on Delta and
+`css_groove_E165OE2_L204CD2_L206CD2_Q241NE2` on Anvil. Pooling both would double-count it,
+since `report_ipae.py` and `collect_passers.py` dedupe on `example_id` *within* a tree but
+not across trees. Use the Anvil copy — it is the one with the structures.
+
+---
+
 ## Read this before reading any number
 
 `oracle_ppi.min_ipae_coi` is AF3's `chain_pair_pae_min` passed through unscaled
@@ -182,20 +253,42 @@ Design counts from `ls inference_samples | wc -l`; distributions from `CSS/repor
 
 | Arm | Epitope | Frameworks | Recycling | n | mean ± sd | min | ≤5 Å | ≤1.2 Å |
 |---|---|---|---|---|---|---|---|---|
-| `css_wallphilic_E165OE2_D166OD2_H239CE1_Q241NE2` | wall, 4 hotspots | 4 | medium/front_loaded | 600¹ | 20.12 ± 4.40 | 1.70 | **16 (2.7%)** | 0 |
+| `css_wallphilic_E165OE2_D166OD2_H239CE1_Q241NE2` | wall, 4 hotspots | 4 | medium/front_loaded | **1000**¹ | *not recomputed* | **1.695** | **19 (1.9%)** | 0 |
 | `css_6hot_E165OE2_D166OD2_L204CD2_L206CD2_Q241NE2_Y246CE1` | 6 hotspots | 4 | medium/front_loaded | 1000 | 20.20 ± 4.49 | 1.78 | **26 (2.6%)** | 0 |
 | `css_vobarilizumab_1000_hotspotadd` | L204/L206/Y246 + 2–3 drawn | 1 (voba) | high/front_loaded | 1000 | 18.99 ± 4.17 | 1.27 | **17 (1.7%)** | 0 |
 | `css_groove_E165OE2_L204CD2_L206CD2_Q241NE2` | groove, 4 hotspots | —² | —² | 1000 | 20.25 ± 4.18 | 1.46 | **16 (1.6%)** | 0 |
+| `css_vobarilizumab_10000` (Anvil) | — ³ | 1 (voba) | — ³ | **9,800** | *not transcribed* | **1.055** | **74 (0.76%)** | ≥1 ³ |
 
-¹ Incomplete: 600 of 1000, i.e. six of ten array tasks. `skip_existing` is true, so resubmitting
-to the same `out_dir` backfills only the gap.
+¹ **Complete at 1000, and recomputed 2026-12-14.** The min and ≤5 Å count in the row are over
+all 1000. The **mean and sd have not been recomputed** and the 600-design figures (20.12 ± 4.40)
+are therefore not quoted in the row; regenerate them with `CSS/report_ipae.py` before using them
+anywhere.
 
 ² Run on Anvil via `CSS/submit_generate_anvil.sh`, not through `scripts/launch_generate.sh`.
 Framework mix and recycling schedule are not transcribed here; read them off the run's config.
 
-**The headline: 75 designs across these four arms predict a confident interface (≤5 Å).**
-That is 1.6–2.7% per arm, in the neighbourhood of the ~1% published rate for hotspot-conditioned
-binder design. The campaign produced leads; the 1.2 Å gate did not report them.
+³ `css_vobarilizumab_10000` ran on Anvil and completed; see "Not run" below for the correction.
+Its epitope, recycling schedule, mean and sd are not transcribed here — read them off
+`CSS/configs/css_vobarilizumab_10000_generate.yaml` and recompute. The ≤1.2 Å cell is **≥1**
+rather than a measured count: its minimum of 1.055 is below 1.2, so at least one design clears
+that gate, but the exact count has not been taken. That matters because it contradicts the
+claim made elsewhere in this file that no de novo design ever cleared 1.2.
+
+**The headline, recomputed 2026-12-14: 152 designs across these five arms predict a confident
+interface (≤5 Å)** — 6hot 26, hotspotadd 17, groove 16, wallphilic 19, `css_vobarilizumab_10000`
+74. The earlier figure of 75–76 predated both the wallphilic backfill and any accounting of the
+Anvil 10,000 arm.
+
+Per-arm rates are 0.76–2.6%, in the neighbourhood of the ~1% published rate for
+hotspot-conditioned binder design. The campaign produced leads; the 1.2 Å gate did not report
+them.
+
+**Scale bought the best design and the worst rate.** `css_vobarilizumab_10000` holds the
+campaign's lowest iPAE at 1.055 — below groove's 1.46 and hotspotadd's 1.27, the two parents the
+partial-diffusion rounds were seeded from — while passing at 0.76%, roughly a third of the rate
+of the 1000-design arms. Ten times the draws found a better tail and a thinner one. Whether that
+is a real difference in the arm or an artefact of comparing a 9,800-design rate against
+1000-design rates is not settled here.
 
 The mode is real and not a Gaussian tail. A normal(20.2, 4.49) at n=1000 has an expected minimum
 of ~5.7; the observed minima are 1.27–1.78, and the histograms show a populated low cluster
@@ -206,6 +299,9 @@ separated from the bulk by a sparse valley.
 - **Epitope: no effect.** wallphilic 20.12 ± 0.18 vs 6hot 20.20 ± 0.14 (SEs) — 0.08 apart, under
   half a standard error. Two different epitopes, one conditioning on six hotspots rather than
   four, giving superimposable distributions and the same ≤5 Å rate.
+  *The wallphilic side of this comparison is the 600-design figure; recompute over 1000 before
+  restating it. The conclusion is unlikely to move — the arms were already within half an SE —
+  but the number quoted here is stale.*
 - **Hotspot resampling: no effect.** `hotspotadd` (18.99, n=1000) against the matched
   `css_high` vobarilizumab slice (18.27 ± 2.78, n=25 — same epitope, framework and recycling)
   is **+0.72 ± 0.57, t = 1.27**: not significant, and the sign is *worse*. n=25 is sufficient
@@ -219,6 +315,20 @@ separated from the bulk by a sparse valley.
   different size. `hotspotadd`'s 1.27 against wallphilic's 1.70 is substantially 1000 draws
   against 600. When wallphilic's last tasks land its minimum will likely fall to ~1.3–1.5 from
   the extra draws alone; that is not an improvement.
+  **Update 2026-12-10:** those tasks have landed — wallphilic is complete at 1000. The
+  prediction above is now a testable one and should be checked when the arm is recomputed: a
+  minimum arriving near 1.3–1.5 confirms that the earlier gap was sampling depth, not epitope.
+  **Retracted 2026-12-14: the prediction failed.** Recomputed over all 1000, wallphilic's
+  minimum is **1.695** — it moved 0.005 from the 600-design figure of 1.70, not the 0.2–0.4
+  predicted. The ≤5 Å count rose 16 → 19, so the extra 400 designs did land and were scored;
+  they simply produced nothing near the bottom of the distribution.
+  So the gap to `hotspotadd`'s 1.27 is **not** sampling depth. The depth explanation was
+  covering a real arm difference, and the dismissal of that gap as "not an improvement" no
+  longer has support. What the difference *is* remains open: `hotspotadd` differs from
+  wallphilic in epitope, framework count, recycling budget and sampling scheme at once, so this
+  does not identify a cause — it only removes the one explanation that had been assumed.
+  Treat the general caution as intact: minima **are** n-dependent, and this is one arm pair
+  where the n-dependence turned out not to be what mattered.
 - **Means, medians and threshold fractions are safe** at these n (SE 0.14–0.18).
 - Only **wallphilic vs 6hot** is a clean two-arm comparison — same frameworks, recycling and
   reps, with epitope the single variable. `hotspotadd` differs from both in epitope, framework
@@ -236,6 +346,13 @@ recorded paths rebased with `--remap`.
 
 **76 designs at ≤5 Å**: 26 `6hot`, 17 `hotspotadd`, 16 `wallphilic`, 16 `groove`, plus one
 `vhh_pilot2` carry-over dropped for having no chain-of-interest CIF. 75 clustered.
+
+> **The clustering below was run over the set as it stood on 2026-11-23 and has not been
+> redone.** That set is now superseded: wallphilic has since been backfilled to 1000 (16 → 19
+> at ≤5 Å) and `css_vobarilizumab_10000` was never counted at all (74 at ≤5 Å). The current
+> de novo set is 152, roughly double. The cluster counts and the TM-threshold conclusion below
+> still describe what was clustered then; they do **not** describe the current set, and seed
+> selections made from them rest on half the designs now available.
 
 | TM threshold | clusters over 75 |
 |---|---|
@@ -348,17 +465,149 @@ Caveat carried forward from item 3 of the through-line: `min_ipae <= 1.2` still 
 justification as a *pass* threshold, and it is 0.3 below the repo's own `ppi` standard. The
 0.2% rate is partly a statement about the gate, not only about the designs.
 
+### Round 3: the round-2 seed at depth, 1000 children (`css_partial_groove_r2_1000`)
+
+**Recorded 2026-12-10 from the Delta output tree; no results are transcribed here yet.**
+
+`runs/css_partial_groove_r2_1000` holds **1000 designs** on Delta. By name and size it is
+`seed_groove_r2_1p24` — the best full-obedience child of round 2, added to
+`CSS/inputs/partial_seeds_spec.yaml` on 2026-11-29 — run at the same 0.4167 fraction, i.e. the
+"next move" the round-2 section above argues for. That is an inference from the directory name
+and the seed spec, not from the run's own config: **confirm `subset_to_examples` and the
+fraction by reading the resolved config in the output tree before citing this run.**
+
+**iPAE computed 2026-12-14** with `CSS/report_ipae.py`:
+
+| | round 2 (`seed_groove_1p46`) | round 3 (`seed_groove_r2_1p24`) |
+|---|---|---|
+| n | 1000 | 1000 |
+| min | 1.160 | **1.125** |
+| median | 1.555 | **1.440** |
+| `<= 1.2` | 2 (0.2%) | **18 (1.8%)** |
+
+**Reseeding moved the arm.** From the same 1000 draws at the same corruption fraction, round 3
+produced nine times as many designs under 1.2, and its median fell 0.115. That is the clearest
+single-variable result in the campaign: the two rounds differ only in which parent was re-noised,
+and the round-2 child outperformed its own parent as a seed.
+
+Two cautions on reading it. The 18 are **siblings off one seed**, so they are near-identical
+structurally and should not be counted as 18 independent leads; cluster before treating them as
+distinct. And 1.2 sits essentially at this arm's minimum of 1.125, so the count is extremely
+sensitive to the gate — a threshold of 1.3 would return a very different number.
+
+Still open, and **not** answered by the iPAE alone — these need the obedience and apo/holo
+metrics, which have not been computed for this arm:
+
+- does seeding from a full-obedience parent break the iPAE/obedience anticorrelation that
+  round 2 found, i.e. are there now children passing `min_ipae` **and** `hotspot_adherence`
+  **and** `apo_holo_consistency` together?
+- does the blowout rate stay near round 2's 0.036 at a third generation of corruption?
+
+Judge its children against the 1.240 / obedience 1.0 parent, not against the 1.46 grandparent
+or the round-2 distribution.
+
+### Round 1 revisited: the voba seed was the better of the two, and was not scaled
+
+Round 1's per-seed table above gives `seed_voba_1p27` a minimum of **1.200** against
+`seed_groove_1p46`'s **1.235**, from 100 children each. Groove was scaled to 1000 and voba was
+not — the decision was made on blowout rate (0.04 vs 0.28), not on the minimum, where voba was
+ahead.
+
+A 28% blowout says 0.4167 is too aggressive *for that parent*, which is an argument for
+re-running it at a lower fraction rather than for abandoning the line. Against that: the 1.27
+parent was rejected on visual inspection for binding through framework rather than CDR (see
+Phase 3 triage), and its children may inherit the pose. Both points are unresolved.
+
+**Unverified:** the single `css_partial_seeds` design at ≤1.2 is almost certainly a
+`seed_voba_1p27` child, since 1.200 is that seed's minimum and the other two seeds' minima are
+1.235 and 1.610. This has **not** been confirmed by splitting the arm by seed. Do that before
+relying on it — directory- and name-level inference is what hid the groove arm until
+2026-11-23.
+
 ---
 
 ### Not run
 
 | Config | Status |
 |---|---|
-| `css_cdr123_..._hotspotadd / _hotspotswap` | **Never submitted.** Committed 2026-11-19 (`69882a8`); no output tree exists. 400 designs each if wanted. |
+| `css_cdr123_..._hotspotadd / _hotspotswap` | **Corrected 2026-12-10: both were submitted, as 12-design smokes** — `runs/smoke_batch_css_cdr123_L204CD2_L206CD2_Y246CE1_hotspotadd_generate_24215453_0` and `..._hotspotswap_generate_24215466_0` on Delta. Neither was scaled to production; 400 designs each if wanted. The earlier "never submitted" was inferred from a laptop that holds no Phase 3 output trees at all, which is the same bad inference that hid the groove arm until 2026-11-23. |
 | `css_vobarilizumab_1000_generate` (fixed baseline) | Not on Delta. The matched 25-design comparison above stands in for the bulk question; a 1000-design version would only add tail resolution. |
 | `css_vobarilizumab_1000_hotspotswap` | Not on Delta. Unconfirmed elsewhere — the listing that established this covered one cluster only. |
-| `css_vobarilizumab_10000_generate` | Running off-Delta; may not complete. Partial output is still usable — every finished array task writes its own metrics, and `report_ipae.py` pools whatever is present. |
-| `css_groove_E165OE2_L204CD2_L206CD2_Q241NE2` | **Resolved 2026-11-23: it ran, on Anvil, to 1000 designs.** Promoted to the Phase 3 table above. |
+| `css_vobarilizumab_10000_generate` | **Corrected 2026-12-14: it ran, on Anvil, and completed at 9,800 designs.** Promoted to the Phase 3 table above, where it is the largest arm, holds the campaign's best design at 1.055, and has the campaign's lowest pass rate at 0.76%. The earlier "running off-Delta; may not complete" was written from a Delta-only listing. |
+| `css_groove_E165OE2_L204CD2_L206CD2_Q241NE2` | **Resolved 2026-11-23: it ran, on Anvil, to 1000 designs.** Promoted to the Phase 3 table above. Note that `runs/css_groove_.../inference_samples` **on Delta holds 0 designs** — only the chain-of-interest CIFs carried over for clustering. The designs and refolds live on Anvil alone. |
+
+---
+
+## Phase 5 — Mol-1 rerank of the passing set (2026-12-14)
+
+Reranking the designs that passed the AF3 gate with **Mol-1** (Molence Bio, arXiv 2612.08103,
+Apache-2.0), to see whether a second cofolding model reorders the AF3 ranking or reproduces it.
+No oracle integration: Mol-1 runs outside the RFD4 pipeline and its scores are joined back by
+`(run, example_id)`.
+
+**The pass set is two populations under two gates**, because no single threshold separates them.
+The partial-diffusion arms' *medians* already sit below any usable de novo gate — tightening
+5.0 → 2.0 retains 17% of de novo but 97% of partial-diffusion — so one gate would have produced
+a set that was effectively all partials.
+
+| Population | Gate | n |
+|---|---|---|
+| De novo — 6hot, hotspotadd, groove, wallphilic, `css_vobarilizumab_10000` | `min_ipae_coi <= 5.0` | 152 |
+| Partial diffusion — `partial_groove_1000`, `partial_groove_r2_1000`, `partial_seeds` | `<= 1.2` | 21 |
+| **Total** | | **173** |
+
+1.2 is not arbitrary: it is the campaign's original gate (`DEFAULT_GATE` in
+`CSS/report_ipae.py`). The partial rounds are the first designs in the campaign to meet the bar
+originally set. 18 of the 21 come from `css_partial_groove_r2_1000` alone.
+
+**Consequence of the split:** the two populations are **not** comparable to each other on Mol-1
+score, since they differ in gate as well as in origin. The set supports "which designs should be
+ordered", not "did partial diffusion beat de novo". The latter needs a matched gate on both.
+
+### Collection
+
+Designs were split across both clusters, so `CSS/collect_passers.py` (added 2026-12-14) copies
+each passer's recorded artifacts into one tree per cluster, preserving source layout so
+`CSS/triage_and_cluster.py --remap` still works. Delta contributed 83 (62 de novo, 21 partial),
+Anvil 90 (groove 16, `css_vobarilizumab_10000` 74). Anvil's tree was carried over by git on a
+throwaway branch — 34.9 MB — and the branch deleted afterwards.
+
+**`example_id` is unique within a run and nowhere else.** Pooling the manifests turned up
+`css_VHH_vobarilizumab_cdr123_L204CD2_L206CD2_Y246CE1_rep7_job7` in **both**
+`css_vobarilizumab_10000` and `css_vobarilizumab_1000_hotspotadd` — two different designs, the
+same id, because an id is the input name plus `_rep<N>_job<M>`. Every join involving these
+designs must key on `(run, example_id)`. A join on `example_id` alone silently merges them and
+gives one design the other's score. `collect_passers.py` lays out by source path, which includes
+the run directory, so the two files did not collide on disk; a flattened layout would have had
+one overwrite the other with no error.
+
+### Rerank
+
+`CSS/mol1_rerank.py` (added 2026-12-14) has two stages. `prepare` converts each design's own
+complex through `mol json` — not a sequence reconstruction, so binder and target cannot be
+mispaired — renames each job `<run>__<example_id>`, and verifies all 173 share one target chain.
+`collect` reads Mol-1's confidence JSONs back and records **every scalar** as a column rather
+than depending on guessed field names, so the choice of primary metric stays open.
+
+Target construct: the **crop**, the same one AF3 scored (140 residues), so the two rankings are
+over the same complex. Binders are 124-residue VHHs; 264 tokens total, well within default
+memory settings.
+
+**The binders are VHH frameworks with designed CDRs, not de novo sequences**, so each has a real
+and fairly deep MSA — and the four frameworks differ in depth. Running without MSAs therefore
+removes different amounts of signal from different designs, which would inject a
+framework-correlated artefact into the ranking. MSAs are searched once for all unique chains
+from a login node; the framework is recorded as a column so a ranking can be checked for
+tracking framework rather than design quality.
+
+Delta environment: Mol-1 in its own uv venv on Python 3.12, `LAYERNORM_TYPE=torch` (the fused
+LayerNorm extension will not build for sm80 against torch 2.13+cu130), `MOL_ROOT_DIR` on
+`/work/hdd`. Do **not** load `cray-python` in Mol-1 jobs: it sets `PYTHONPATH` to its install
+prefix, which breaks any venv built on another interpreter.
+
+**Nothing has been run yet.** No Mol-1 prediction has been made on campaign designs, so the
+confidence-JSON field names, the `full_data` PAE layout and the `msa_index.json` shape are all
+still unverified. Run one job and `collect` it before the full sweep.
 
 ---
 
@@ -366,6 +615,9 @@ justification as a *pass* threshold, and it is 0.3 below the repo's own `ppi` st
 
 The campaign produced 75 designs with confidently predicted interfaces, at 1.6–2.7% per arm,
 and none of them was visible through the `min_ipae ≤ 1.2` gate the campaign reported on.
+**Superseded 2026-12-14: the count is 152 at ≤5 Å across five arms, at 0.76–2.6%** (the
+wallphilic backfill plus the previously unaccounted Anvil 10,000 arm). The second clause also
+no longer holds in full: `css_vobarilizumab_10000`'s best design is 1.055, below 1.2.
 
 Neither epitope choice nor hotspot resampling moved that rate. Framework choice is still the
 only manipulation with a measurable effect. Depth is what surfaced the mode: it is invisible at
@@ -385,7 +637,20 @@ Open, in priority order:
    a de novo binder with a published structure as the like-for-like control.
 3. **Re-set the reporting threshold.** ≤5 Å is the defensible confident-interface cut; 1.2 Å
    as a *pass* criterion needs justification it has never had.
-4. Backfill wallphilic's four missing array tasks (resubmit, same `out_dir`).
+4. ~~Backfill wallphilic's four missing array tasks~~ — **done**; the arm is complete at 1000,
+   and its min and ≤5 Å count are recomputed. Its **mean and sd are still the 600-design
+   figures** and remain to be regenerated.
+5. ~~Analyse `css_partial_groove_r2_1000`~~ — **iPAE done** (min 1.125, 18 at ≤1.2, nine times
+   round 2). Its **obedience and apo/holo metrics have not been computed**, so the question the
+   arm exists to answer is still open. Its config is still unconfirmed from the output tree.
+6. **Split `css_partial_seeds` by seed** to confirm that its one ≤1.2 design is a
+   `seed_voba_1p27` child, and decide whether to re-run that seed at a lower corruption
+   fraction — it had the better minimum of the two scaled candidates and was dropped on blowout
+   rate alone.
+7. **Count `css_vobarilizumab_10000` at ≤1.2.** Its minimum of 1.055 is below the gate, so the
+   long-standing "no de novo design ever cleared 1.2" claim is false; by how much is unknown.
+8. **Verify Mol-1 on one job** before the 173-design sweep — field names, PAE layout and MSA
+   index shape are all unconfirmed (see Phase 5).
 
 These are AF3-confidence leads. In-silico interface confidence is an optimistic signal and
 routinely survives into designs that fail experimentally — worth ordering, not worth promising.
