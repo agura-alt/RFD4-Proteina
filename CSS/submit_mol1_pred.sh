@@ -28,6 +28,13 @@
 
 set -euo pipefail
 
+# sbatch exports the submitting shell's environment into the job. If
+# cray-python was loaded there, PYTHONPATH=/opt/cray/pe/python/<ver> comes
+# with it -- that is its install prefix, not a site-packages directory, and
+# it breaks any venv built on another interpreter. Cleared here so the job
+# does not depend on the submitting shell being clean.
+unset PYTHONPATH PYTHON_PATH
+
 WORK="${WORK:-/work/hdd/bjua/agurajapu/mol1_rerank}"
 INPUT="${1:-${WORK}/one_job.json}"
 OUTPUT="${2:-${WORK}/output}"
