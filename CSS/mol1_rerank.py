@@ -89,6 +89,7 @@ read what it reports before trusting a full sweep.
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -543,31 +544,43 @@ def scalars(obj: dict, prefix: str = "") -> dict:
 
 
 def interface_pae(full_data: dict, target_len: int, binder_len: int) -> float | None:
-    """Minimum PAE across the two-chain interface, if the matrix is present.
+    """Minimum PAE across the chain interface, mirroring AF3's `chain_pair_pae_min`.
 
-    Mirrors AF3's `chain_pair_pae_min` over the one interface these complexes
-    have. Returns None when the matrix is absent or not the expected shape,
-    rather than guessing at a layout.
+    Mol-1 writes the matrix as `token_pair_pae` in the `full_data` JSON, with
+    `token_asym_id` giving each token's chain. Tokens are NOT one per residue
+    -- a 140 + 124 residue complex comes out at 267 tokens, not 264 -- so the
+    interface is split by `token_asym_id` rather than by residue counts.
+
+    Falls back to a length split only when there is no chain map and the token
+    count does happen to equal the residue count. Returns None rather than
+    guessing when neither holds.
     """
-    pae = full_data.get("pae") or full_data.get("predicted_aligned_error")
+    pae = (
+        full_data.get("token_pair_pae")
+        or full_data.get("pae")
+        or full_data.get("predicted_aligned_error")
+    )
     if not isinstance(pae, list) or not pae:
         return None
     n = len(pae)
     if any(not isinstance(row, list) or len(row) != n for row in pae):
         return None
-    if target_len <= 0 or binder_len <= 0 or target_len + binder_len != n:
-        # Token count need not equal residue count; without a token->chain map
-        # the split cannot be trusted, so say nothing instead of guessing.
-        return None
-    best = None
-    for i in range(n):
-        for j in range(n):
-            if (i < target_len) == (j < target_len):
-                continue
-            v = pae[i][j]
-            if best is None or v < best:
-                best = v
-    return best
+
+    import numpy as np
+
+    matrix = np.asarray(pae, dtype=float)
+    asym = full_data.get("token_asym_id")
+    if isinstance(asym, list) and len(asym) == n and len(set(asym)) > 1:
+        ids = np.asarray(asym)
+        cross = ids[:, None] != ids[None, :]
+        return float(matrix[cross].min())
+
+    if target_len > 0 and binder_len > 0 and target_len + binder_len == n:
+        cross = np.zeros((n, n), dtype=bool)
+        cross[:target_len, target_len:] = True
+        cross[target_len:, :target_len] = True
+        return float(matrix[cross].min())
+    return None
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
@@ -606,7 +619,15 @@ def cmd_collect(args: argparse.Namespace) -> int:
                 "sample": conf_path.stem,
             }
             row.update(scalars(conf))
-            full = list(conf_path.parent.glob("*full_data*.json"))
+            # Pair by sample index, not by directory order: a predictions/
+            # directory holds one full_data file per sample, and taking the
+            # first would give sample 0's confidence another sample's PAE.
+            suffix = re.search(r"(sample_\d+)$", conf_path.stem)
+            full = [
+                p
+                for p in sorted(conf_path.parent.glob("*full_data*.json"))
+                if suffix is None or p.stem.endswith(suffix.group(1))
+            ]
             if full:
                 try:
                     fd = json.loads(full[0].read_text())
