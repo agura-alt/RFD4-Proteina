@@ -190,42 +190,72 @@ def run_mol_json(structure: Path, out_dir: Path) -> list[dict]:
     return loaded if isinstance(loaded, list) else [loaded]
 
 
-def load_msa_index(msa_dir: Path) -> dict[str, Path] | None:
-    """Map FASTA record name -> MSA file, from `mol msa`'s msa_index.json.
+def load_msa_index(msa_dir: Path) -> dict[str, dict[str, str]] | None:
+    """Map a chain to its MSA files, from `mol msa`'s msa_index.json.
 
-    The index's exact shape is not documented beyond "MSAs per FASTA record,
-    listed in msa_index.json", so three plausible shapes are accepted and
-    anything else returns None rather than being guessed at.
+    The real shape, confirmed 2026-12-15 against a Delta run, is a list of
+    records::
+
+        {"id": "binder_00aa0144cc79", "sequence": "EVQL...", "dir": "/.../binder_00aa0144cc79"}
+
+    where `dir` holds `pairing.a3m` and `non_pairing.a3m` -- the taxonomy-paired
+    and unpaired alignments. Both are attached: the paired alignment exists so
+    chains can be matched across species, and leaving it out discards that.
+
+    Keyed by **sequence** as well as by id, because the sequence is carried in
+    the index itself and matching on it removes any dependence on this script's
+    own naming lining up with what was searched.
     """
     candidates = sorted(msa_dir.rglob("msa_index.json"))
     if not candidates:
         return None
     raw = json.loads(candidates[0].read_text())
     base = candidates[0].parent
-    out: dict[str, Path] = {}
+    out: dict[str, dict[str, str]] = {}
 
     def resolve(value: str) -> Path:
         p = Path(value)
         return p if p.is_absolute() else (base / p)
 
+    def from_dir(directory: Path) -> dict[str, str]:
+        found: dict[str, str] = {}
+        unpaired = directory / "non_pairing.a3m"
+        paired = directory / "pairing.a3m"
+        if unpaired.exists():
+            found["unpairedMsaPath"] = str(unpaired)
+        if paired.exists():
+            found["pairedMsaPath"] = str(paired)
+        if not found:
+            # Unexpected filenames: take a lone a3m rather than nothing.
+            loose = sorted(directory.glob("*.a3m"))
+            if len(loose) == 1:
+                found["unpairedMsaPath"] = str(loose[0])
+        return found
+
+    records = raw if isinstance(raw, list) else []
     if isinstance(raw, dict):
-        for key, value in raw.items():
-            if isinstance(value, str):
-                out[key] = resolve(value)
-            elif isinstance(value, dict):
-                for field in ("unpairedMsaPath", "unpaired", "a3m", "path"):
-                    if isinstance(value.get(field), str):
-                        out[key] = resolve(value[field])
-                        break
-    elif isinstance(raw, list):
-        for item in raw:
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name") or item.get("id")
+        records = [
+            {"id": k, **(v if isinstance(v, dict) else {"dir": v})} for k, v in raw.items()
+        ]
+
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        paths: dict[str, str] = {}
+        if isinstance(item.get("dir"), str):
+            paths = from_dir(resolve(item["dir"]))
+        else:
             for field in ("unpairedMsaPath", "unpaired", "a3m", "path"):
-                if name and isinstance(item.get(field), str):
-                    out[str(name)] = resolve(item[field])
+                if isinstance(item.get(field), str):
+                    paths["unpairedMsaPath"] = str(resolve(item[field]))
                     break
+            if isinstance(item.get("pairedMsaPath"), str):
+                paths["pairedMsaPath"] = str(resolve(item["pairedMsaPath"]))
+        if not paths:
+            continue
+        for key in (item.get("sequence"), item.get("id"), item.get("name")):
+            if isinstance(key, str) and key:
+                out[key] = paths
     return out or None
 
 
@@ -372,19 +402,25 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             print("      Run `mol msa` on sequences.fasta first; see the command below.")
             return 1
         unresolved = set()
+        paired_count = 0
         for job in jobs:
             for entry in job.get("sequences", []):
                 body = entry.get("proteinChain")
                 if body is None:
                     continue
-                key = sequence_id(body.get("sequence", ""), target_seq)
-                msa = index.get(key)
+                seq = body.get("sequence", "")
+                # Sequence first: it is carried in the index, so this does not
+                # depend on this script's naming matching what was searched.
+                msa = index.get(seq) or index.get(sequence_id(seq, target_seq))
                 if msa is None:
-                    unresolved.add(key)
+                    unresolved.add(sequence_id(seq, target_seq))
                     continue
-                body["unpairedMsaPath"] = str(msa)
+                body.update(msa)
                 attached += 1
-        print(f"\nattached {attached} per-chain MSA(s) from {args.msa_dir}")
+                if "pairedMsaPath" in msa:
+                    paired_count += 1
+        print(f"\nattached MSAs to {attached} chain(s) from {args.msa_dir}")
+        print(f"  {paired_count} of them also got a taxonomy-paired alignment")
         if unresolved:
             print(f"  {len(unresolved)} sequence(s) had no MSA in the index:")
             for key in sorted(unresolved)[:5]:
