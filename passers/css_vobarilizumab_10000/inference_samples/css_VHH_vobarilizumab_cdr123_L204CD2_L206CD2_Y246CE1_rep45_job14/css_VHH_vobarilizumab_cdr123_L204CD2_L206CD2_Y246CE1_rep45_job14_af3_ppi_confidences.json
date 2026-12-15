@@ -1,0 +1,18 @@
+{
+  "overall_plddt": 87.5,
+  "overall_pae": 6.8768,
+  "overall_ptm": 81.0,
+  "overall_iptm": 74.0,
+  "ranking_score": 0.75,
+  "fraction_disordered": 0.0,
+  "has_clash": 0.0,
+  "min_ipae_A_1_H_1": 2.51,
+  "iptm_A_1_H_1": 74.0,
+  "plddt_coi": 92.27,
+  "ptm_coi": 89.0,
+  "pae_coi": 2.8402,
+  "ipae_coi": 9.1955,
+  "min_ipae_coi": 2.51,
+  "iptm_coi": 74.0,
+  "chain_of_interest": "H_1"
+}

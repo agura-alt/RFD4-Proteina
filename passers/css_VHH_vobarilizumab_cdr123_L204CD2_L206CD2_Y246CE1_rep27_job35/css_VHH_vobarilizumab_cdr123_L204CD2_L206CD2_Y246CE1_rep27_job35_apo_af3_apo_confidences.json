@@ -1,0 +1,12 @@
+{
+  "overall_plddt": 70.14,
+  "overall_pae": 8.6368,
+  "overall_ptm": 67.0,
+  "ranking_score": 0.67,
+  "fraction_disordered": 0.0,
+  "has_clash": 0.0,
+  "plddt_coi": 70.14,
+  "ptm_coi": 67.0,
+  "pae_coi": 8.6368,
+  "chain_of_interest": "H_1"
+}
