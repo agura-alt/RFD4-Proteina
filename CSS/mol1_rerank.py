@@ -492,6 +492,27 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 
     jobs_path = work / "mol1_jobs.json"
     jobs_path.write_text(json.dumps(jobs, indent=2))
+
+    shard_paths: list[Path] = []
+    if args.shards > 1:
+        # Round-robin, not contiguous blocks: the manifests are read in order,
+        # so contiguous shards would put every partial-diffusion design in the
+        # same task. Round-robin spreads any systematically slower population
+        # across tasks, so one task does not become the long pole.
+        for stale in work.glob("mol1_jobs_[0-9][0-9][0-9].json"):
+            stale.unlink()
+        for shard in range(args.shards):
+            members = jobs[shard :: args.shards]
+            if not members:
+                continue
+            path = work / f"mol1_jobs_{shard:03d}.json"
+            path.write_text(json.dumps(members, indent=2))
+            shard_paths.append(path)
+        sizes = [len(json.loads(p.read_text())) for p in shard_paths]
+        print(
+            f"\nwrote {len(shard_paths)} shard(s) of "
+            f"{min(sizes)}-{max(sizes)} job(s) each, as mol1_jobs_NNN.json"
+        )
     index_path = work / "mol1_index.csv"
     pd.DataFrame(index_rows).to_csv(index_path, index=False)
 
@@ -523,8 +544,11 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             "  its five samples. Pass those settings via --pred-extra; read their\n"
             "  flag names off `mol pred --help` rather than guessing them."
         )
-    print("\nRun ONE job first and `collect` it before the full sweep: the")
-    print("confidence-JSON field names and full_data PAE layout are unverified.")
+    if shard_paths:
+        last = len(shard_paths) - 1
+        print(f"\nOr as an array over the shards, which is what {len(jobs)} designs wants:")
+        print(f"  sbatch --array=0-{last} CSS/submit_mol1_pred.sh")
+        print("  Add %5 to the array range to throttle concurrency.")
     return 0
 
 
@@ -750,6 +774,12 @@ def main() -> int:
         "--pred-extra",
         default="",
         help="extra flags to print in the mol pred command, e.g. sample/recycle settings",
+    )
+    p.add_argument(
+        "--shards",
+        type=int,
+        default=1,
+        help="also write the jobs split round-robin into N files, for a SLURM array",
     )
     p.add_argument("--mol-root", help="value to print in the MOL_ROOT_DIR export")
     p.add_argument(
