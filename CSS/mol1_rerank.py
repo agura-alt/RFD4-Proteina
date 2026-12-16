@@ -119,6 +119,16 @@ def framework_of(example_id: str) -> str:
     return "unknown"
 
 
+def population(run: str) -> str:
+    """Which gate a design was selected under.
+
+    The two arms were gated differently -- de novo at iPAE <= 5.0, partial
+    diffusion at <= 1.2 -- so a pooled correlation against iPAE is partly
+    measuring which arm a design came from. Reported separately as well.
+    """
+    return "partial_diffusion" if "partial" in str(run) else "de_novo"
+
+
 def sequence_id(seq: str, target_seq: str) -> str:
     """Stable FASTA record name for a sequence, derived from the sequence itself.
 
@@ -611,6 +621,36 @@ def interface_pae(full_data: dict, target_len: int, binder_len: int) -> float | 
     return None
 
 
+def spearman_block(frame: pd.DataFrame, columns: list[str], label: str) -> None:
+    """Rank-correlate each column against iPAE over one set of designs.
+
+    Columns that are constant across the set are listed once rather than
+    printed as nan: scipy cannot define a correlation for them, and a column
+    like num_recycles is constant by construction, not by accident.
+    """
+    ip = pd.to_numeric(frame[IPAE_COLUMN], errors="coerce")
+    print(f"  [{label}]")
+    constant = []
+    reported = 0
+    for col in columns:
+        if col not in frame.columns:
+            continue
+        vals = pd.to_numeric(frame[col], errors="coerce")
+        ok = ip.notna() & vals.notna()
+        if ok.sum() < 3:
+            continue
+        if vals[ok].nunique() < 2:
+            constant.append(col)
+            continue
+        rho = ip[ok].corr(vals[ok], method="spearman")
+        reported += 1
+        print(f"    {col:<40} rho = {rho:+.3f}  (n={int(ok.sum())})")
+    if constant:
+        print(f"    constant across this set, so no rho: {', '.join(constant)}")
+    if not reported:
+        print("    too few designs with both values to correlate (need 3)")
+
+
 def cmd_collect(args: argparse.Namespace) -> int:
     work = args.work_dir
     index_path = work / "mol1_index.csv"
@@ -642,6 +682,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
                 "example_id": entry["example_id"],
                 "job_name": name,
                 "framework": entry.get("framework", "unknown"),
+                "population": population(entry["run"]),
                 IPAE_COLUMN: entry.get(IPAE_COLUMN),
                 "seed": conf_path.parent.parent.name,
                 "sample": conf_path.stem,
@@ -694,7 +735,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
     numeric = [
         c
         for c in scores.columns
-        if c not in KEY + ["job_name", "framework", "seed", "sample", IPAE_COLUMN]
+        if c not in KEY + ["job_name", "framework", "population", "seed", "sample", IPAE_COLUMN]
         and pd.api.types.is_numeric_dtype(scores[c])
     ]
     print(f"\nnumeric Mol-1 columns available: {', '.join(numeric) if numeric else '(none)'}")
@@ -702,7 +743,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
     # One row per design, each metric averaged over that design's samples.
     # Divergence defines a design's Mol-1 ipTM and ipSAE as the mean over its
     # five samples; taking the first or the best would not be the same number.
-    keep = ["run", "example_id", "job_name", "framework", IPAE_COLUMN]
+    keep = ["run", "example_id", "job_name", "framework", "population", IPAE_COLUMN]
     per_job = (
         scores.groupby("job_name", as_index=False)
         .agg(
@@ -714,6 +755,19 @@ def cmd_collect(args: argparse.Namespace) -> int:
         )
         .rename(columns={"sample": "n_samples"})
     )
+
+    # Keep the spread beside each mean. Mol-1 reproduces itself almost exactly
+    # when it believes a complex and scatters when it does not, so sample SD is
+    # a confidence signal in its own right -- measured at rho = -0.75 against
+    # ipTM on the first 29 designs -- and averaging alone discards it.
+    spread = scores.groupby("job_name")[numeric].std(ddof=1)
+    spread.columns = [f"{c}_sd" for c in spread.columns]
+    per_job = per_job.merge(spread.reset_index(), on="job_name", how="left")
+
+    head = [c for c in keep if c in per_job.columns]
+    pairs = [x for c in numeric for x in (c, f"{c}_sd") if x in per_job.columns]
+    per_job = per_job[head + pairs + ["n_samples"]]
+
     per_job_csv = work / "mol1_scores_per_design.csv"
     per_job.to_csv(per_job_csv, index=False)
     print(f"wrote {per_job_csv}  ({len(per_job)} design(s), metrics averaged over samples)")
@@ -725,15 +779,18 @@ def cmd_collect(args: argparse.Namespace) -> int:
 
     ipae = pd.to_numeric(scores[IPAE_COLUMN], errors="coerce")
     if ipae.notna().any() and numeric:
+        columns = numeric + [f"{c}_sd" for c in numeric if f"{c}_sd" in per_job.columns]
         print(f"\nSpearman against {IPAE_COLUMN} (lower iPAE = better design):")
-        ip = pd.to_numeric(per_job[IPAE_COLUMN], errors="coerce")
-        for col in numeric:
-            vals = pd.to_numeric(per_job[col], errors="coerce")
-            ok = ip.notna() & vals.notna()
-            if ok.sum() < 3:
-                continue
-            rho = ip[ok].corr(vals[ok], method="spearman")
-            print(f"  {col:<40} rho = {rho:+.3f}  (n={int(ok.sum())})")
+        spearman_block(per_job, columns, "all designs")
+        if "population" in per_job.columns and per_job.population.nunique() > 1:
+            print(
+                "\n  The two arms were gated differently (de novo <= 5.0, partial\n"
+                "  diffusion <= 1.2), so the pooled rho above is partly reading\n"
+                "  which arm a design came from. Separately:"
+            )
+            for name, part in per_job.groupby("population"):
+                print()
+                spearman_block(part, columns, f"{name} (n={len(part)})")
         print(
             "\n  A metric where better = higher should show a NEGATIVE rho against\n"
             "  iPAE, where better = lower. A rho near zero means Mol-1 is ranking\n"
